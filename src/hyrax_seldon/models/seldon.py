@@ -1,6 +1,6 @@
 """``HyraxSeldon``: SELDON's light-curve model running under Hyrax.
 
-The model is SELDON's ``SELDONEnergyClassifierDictModel``, built with SELDON's own factory
+The model is SELDON's ``ModularSELDONModel``, built with SELDON's own factory
 from the run config named by ``[model.HyraxSeldon].seldon_config`` and stored as
 ``self.model``.
 
@@ -59,7 +59,7 @@ MODEL_INPUTS = (
 class HyraxSeldon(nn.Module):
     """SELDON's energy-based classifier autoencoder, for inference with Hyrax.
 
-    ``infer_batch`` returns every output of SELDON's ``forward()`` (see
+    ``infer_batch`` returns the model's encoding, predicted class and reconstruction (see
     :meth:`infer_batch`). Training is not supported yet.
 
     Parameters
@@ -80,8 +80,25 @@ class HyraxSeldon(nn.Module):
         self.model = _seldon.build_model(self.settings.model_params, compile=self.settings.compile)
 
     def forward(self, x, t, band_idx_part, band_idx_full, mask=None):
-        """Run SELDON's ``forward()``; see :meth:`prepare_inputs` for inputs."""
-        return self.model(x, t, band_idx_part, band_idx_full, mask=mask)
+        """Encode, classify and decode with SELDON's model; see :meth:`prepare_inputs` for inputs."""
+        model = self.model
+        inputs = model.preprocess(x[..., 0], x[..., 1], x[..., 2], band_idx_part[..., 0], x[..., 3].long())
+        memory, _ = model.encode(*inputs, mask=mask)
+        z, z_sample, z_mean, z_sigma = model.compute_approximate_posterior(memory)
+        class_idx = model.predict_class(memory if model.from_memory else z)
+        reconstructed, error, parameters = model.decode(z, t, band_idx_full)
+        return {
+            "reconstructed": reconstructed,
+            "error": error,
+            "memory": memory,
+            "z": z,
+            "z_mean": z_mean,
+            "z_sigma": z_sigma,
+            "z_sample": z_sample,
+            "class_idx": class_idx,
+            "class_emb": model.compute_class_embedding(class_idx),
+            "parameters": parameters,
+        }
 
     def train_batch(self, batch):
         """Training is not supported yet.
@@ -98,7 +115,7 @@ class HyraxSeldon(nn.Module):
         )
 
     def infer_batch(self, batch):
-        """Run SELDON's ``forward()`` and return all of its outputs.
+        """Run :meth:`forward` and return all of its outputs.
 
         Parameters
         ----------
@@ -108,10 +125,10 @@ class HyraxSeldon(nn.Module):
         Returns
         -------
         dict[str, torch.Tensor]
-            Every ``forward()`` output, as SELDON produces it, with ``parameters.<name>``
-            flattened to ``parameters_<name>`` and the always-``None`` ``encoding_sequence``
-            dropped. ``z_sample``, ``class_idx`` and ``class_emb`` are stochastic: SELDON
-            predicts the class from a posterior sample even in eval mode. Also:
+            ``memory``, ``z``, ``z_mean``, ``z_sigma`` and ``z_sample`` (a random posterior
+            draw) from SELDON's encoder, the energy model's ``class_idx`` and its ``class_emb``,
+            and the decoder's ``reconstructed`` flux, its ``error`` and ``parameters_<name>``.
+            Also:
 
             - ``pad_mask_full`` ``(B, max_length)``: which entries of the per-point outputs
               (``reconstructed``, ``error``) are real points, in time order. A light curve
@@ -127,14 +144,8 @@ class HyraxSeldon(nn.Module):
             mask=batch["pad_mask_part"],
         )
 
-        results = {}
-        for key, value in out.items():
-            if key == "encoding_sequence":
-                continue
-            if key == "parameters":
-                results.update({f"parameters_{name}": param for name, param in value.items()})
-            else:
-                results[key] = value
+        results = {f"parameters_{name}": param for name, param in out.pop("parameters").items()}
+        results.update(out)
 
         results["pad_mask_full"] = batch["pad_mask_full"]
         results["short_lightcurve"] = batch["n_detections"] < self.settings.min_points
@@ -211,7 +222,7 @@ class HyraxSeldon(nn.Module):
         Raises
         ------
         ValueError
-            If a light curve has fewer than ``min_points`` points; SELDON cannot encode it.
+            If a light curve has no points for SELDON to encode.
         """
         # This function's source is written out to prepare_inputs.py next to the saved
         # weights and re-executed at load time, so it must import what it needs itself.

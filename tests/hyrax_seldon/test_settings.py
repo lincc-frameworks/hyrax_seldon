@@ -20,9 +20,9 @@ def test_reads_run_config(seldon_config):
     """Settings come from the run config's dataset.config and flux_stats."""
     settings = SeldonSettings.from_config(seldon_config)
 
-    assert settings.min_points == 32
+    assert settings.min_points == 8
     assert len(settings.class_names) == 10
-    assert settings.model_params["name"] == "SELDONEnergyClassifierDictModel"
+    assert settings.model_params["name"] == "ModularSELDONModel"
 
 
 def test_data_module_is_the_runs(seldon_config):
@@ -34,34 +34,34 @@ def test_data_module_is_the_runs(seldon_config):
     assert type(data_module).__name__ == "FlexibleLightCurveDataLoader"
     assert data_module.flux_stats == dataset_config["flux_stats"]
     assert data_module.band_weights == dataset_config["band_weights"]
-    assert data_module.max_points == 64
-    assert data_module.kwargs["max_length"] == 512
+    assert data_module.max_points == 256
+    assert data_module.kwargs["max_length"] == 384
     assert data_module.manager is None
     # The data module is built once per run config.
     assert SeldonSettings.from_config(seldon_config).data_module is data_module
 
 
 def test_lsst_band_indices(seldon_config):
-    """The band index map is SELDON's, built from the run config's filter dictionary."""
+    """The band index map is SELDON's, built from the run config's band names."""
     settings = SeldonSettings.from_config(seldon_config)
 
     assert {band: settings.band_index_map[band] for band in LSST_BANDS} == {
-        "u": 40,
-        "g": 37,
-        "r": 39,
-        "i": 38,
-        "z": 42,
-        "y": 41,
+        "u": 23,
+        "g": 20,
+        "r": 22,
+        "i": 21,
+        "z": 25,
+        "y": 24,
     }
 
 
-def test_transmission_paths_resolved_to_installed_files(seldon_config):
+def test_transmission_paths_resolved_to_installed_files():
     """Cluster paths in a run config point at the installed TAE/data files."""
-    settings = SeldonSettings.from_config(seldon_config)
     data_dir = _seldon.tae_data_dir()
+    name = next(data_dir.iterdir()).name
 
-    band_map = settings.run_config["dataset"]["config"]["band_index_map"]["config"]["filedict"]
-    assert all(path.startswith(str(data_dir)) for path in band_map.values())
+    resolved = _seldon.resolve_transmission_paths({"a": [{"filedict": {"u": f"/cluster/{name}"}}]})
+    assert resolved == {"a": [{"filedict": {"u": str(data_dir / name)}}]}
 
 
 def test_seldon_config_required(model_config):
@@ -86,11 +86,9 @@ def test_plain_repo_yaml_rejected(model_config):
     [
         ("include_meta_data", False),
         ("t_max", "infer"),
-        ("flux_normalization", "std"),
         ("time_normalization", "minmax"),
         ("mode", "pickle"),
         ("zero_non_detections", True),
-        ("log_flux", False),
         ("gumbel_transform", True),
         ("convert_bands_to_sncosmo_from_filename", True),
     ],
@@ -107,7 +105,7 @@ def test_unsupported_settings_rejected(tmp_path, run_config_path, model_config, 
 
 
 def test_unsupported_model_rejected(tmp_path, run_config_path, model_config):
-    """Only SELDONEnergyClassifierDictModel is supported."""
+    """Only ModularSELDONModel is supported."""
 
     def edit(config):
         config["model_params"]["name"] = "SELDONDictModel"

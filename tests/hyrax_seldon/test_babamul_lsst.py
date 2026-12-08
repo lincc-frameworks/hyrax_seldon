@@ -252,17 +252,14 @@ EXPECTED_KEYS = {
     "error",
     "z_mean",
     "z_sigma",
-    "z_var",
     "z_sample",
     "z",
-    "decoder_inputs",
     "memory",
-    "parameters_global_offset",
-    "parameters_global_amplitude",
+    "parameters_offset",
+    "parameters_amplitude",
     "parameters_redshift",
     "class_idx",
     "class_emb",
-    "elbo",
     "pad_mask_full",
     "short_lightcurve",
 }
@@ -286,6 +283,6 @@ def test_process_alerts_end_to_end(tmp_path, seldon_checkpoint, recorded):
         assert set(result) == EXPECTED_KEYS
 
         n_points = len(merge_photometry(alerts[int(record["object_id"])])["jd"])
-        assert int(np.asarray(result["pad_mask_full"]).sum()) == min(n_points, 512)
-        assert np.asarray(result["reconstructed"]).shape == (512, 1)
+        assert int(np.asarray(result["pad_mask_full"]).sum()) == min(n_points, 384)
+        assert np.asarray(result["reconstructed"]).shape == (384,)
         assert np.isfinite(np.asarray(result["z_mean"])).all()

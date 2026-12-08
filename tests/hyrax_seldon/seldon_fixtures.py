@@ -3,7 +3,7 @@
 :func:`make_elasticc_parquet` writes light curves in the ELAsTiCC parquet schema SELDON's
 ``FlexibleLightCurveDataLoader`` reads. :func:`make_seldon_run_dir` produces a SELDON run
 directory the way SELDON's ``train.py`` does - the target yaml, SELDON's own data module
-computing the dataset statistics, a randomly initialized ``SELDONEnergyClassifierExperiment3``,
+computing the dataset statistics, a randomly initialized ``ModularSELDONExperiment``,
 a TensorBoard ``hparams.yaml`` and a Lightning ``ModelCheckpoint`` ``.ckpt`` - so that the
 model is tested against SELDON's real file formats.
 """
@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from hyrax_seldon.datasets.collate import LIGHT_CURVE_FIELDS, collate_light_curve_field
 
-TARGET_CONFIG = "SELDON_2.0_S_E_UQ_C_with_transmission_delta_refactored.yaml"
+TARGET_CONFIG = "ModularSELDON.yaml"
 CLUSTER_DATA_DIR = "/projects/ncsa/caps/skai/software/Transient-Foundation-Model/TAE/data/"
 
 # One raw ELAsTiCC class for each of the ten classes in the target config's class_filter.

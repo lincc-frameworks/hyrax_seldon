@@ -27,12 +27,12 @@ def test_output_shapes_and_dtypes(seldon_config):
     out = prepare_inputs(collate_light_curves(light_curves), seldon_config)
 
     expected = {
-        "x_input": ((2, 64, 4), np.float32),
-        "band_idx": ((2, 64, 1), np.int64),
-        "pad_mask_part": ((2, 64), np.bool_),
-        "time_full": ((2, 512, 1), np.float32),
-        "band_idx_full": ((2, 512, 1), np.int64),
-        "pad_mask_full": ((2, 512), np.bool_),
+        "x_input": ((2, 256, 4), np.float32),
+        "band_idx": ((2, 256, 1), np.int64),
+        "pad_mask_part": ((2, 256), np.bool_),
+        "time_full": ((2, 384, 1), np.float32),
+        "band_idx_full": ((2, 384, 1), np.int64),
+        "pad_mask_full": ((2, 384), np.bool_),
         "n_detections": ((2,), np.int64),
     }
     assert {key: (value.shape, value.dtype) for key, value in out.items()} == expected
@@ -82,14 +82,15 @@ def test_seldon_selects_points_by_photflag(seldon_config):
 
     # Saturated points are dropped; non-detections are kept, as the run config includes them.
     assert out["pad_mask_full"].sum() == 57
-    assert out["n_detections"].tolist() == [38]
+    # SELDON counts PHOTFLAG == 4096 exactly, so not the point also flagged as first detection.
+    assert out["n_detections"].tolist() == [37]
     assert out["x_input"][0, :, 3].sum() == 38
 
 
 def test_light_curves_with_few_detections_kept(seldon_config, settings):
     """A light curve with fewer than min_points detections is encoded, not dropped."""
     rng = np.random.default_rng(7)
-    light_curves = [random_light_curve(rng, 80), random_light_curve(rng, 60, detected_fraction=0.2)]
+    light_curves = [random_light_curve(rng, 80), random_light_curve(rng, 60, detected_fraction=0.05)]
 
     out = prepare_inputs(collate_light_curves(light_curves), seldon_config)
 
@@ -97,13 +98,22 @@ def test_light_curves_with_few_detections_kept(seldon_config, settings):
     assert out["n_detections"][1] < settings.min_points <= out["n_detections"][0]
 
 
-@pytest.mark.parametrize("n_points", [0, 31])
-def test_too_few_points_rejected(seldon_config, n_points):
-    """SELDON cannot encode a light curve with fewer than min_points points, so the batch fails."""
+def test_fewer_than_min_points_padded(seldon_config, settings):
+    """SELDON repeats the last point of a light curve with fewer than min_points points."""
     rng = np.random.default_rng(4)
-    light_curves = [random_light_curve(rng, 40), random_light_curve(rng, n_points)]
+    out = prepare_inputs(collate_light_curves([random_light_curve(rng, 3)]), seldon_config)
 
-    with pytest.raises(ValueError, match=rf"batch rows \[1\] have \[{n_points}\] points"):
+    assert out["pad_mask_full"].sum() == 3
+    assert out["pad_mask_part"].sum() == settings.min_points
+    assert (out["x_input"][0, 2 : settings.min_points] == out["x_input"][0, 2]).all()
+
+
+def test_empty_light_curve_rejected(seldon_config):
+    """SELDON cannot encode a light curve with no points, so the batch fails."""
+    rng = np.random.default_rng(4)
+    light_curves = [random_light_curve(rng, 40), random_light_curve(rng, 0)]
+
+    with pytest.raises(ValueError, match=r"batch rows \[1\] have no points"):
         prepare_inputs(collate_light_curves(light_curves), seldon_config)
 
 

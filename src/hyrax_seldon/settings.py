@@ -22,9 +22,7 @@ _REQUIRED_DATASET_VALUES = {
     # (key, required value, SELDON default)
     "mode": ("parquet", "pickle"),
     "include_meta_data": (True, False),
-    "flux_normalization": ("minmax", "minmax"),
     "time_normalization": ("std", "std"),
-    "log_flux": (True, True),
     "gumbel_transform": (False, False),
     "zero_non_detections": (False, False),
     "convert_bands_to_sncosmo_from_filename": (False, False),
@@ -123,7 +121,8 @@ class SeldonSettings:
     @property
     def class_names(self) -> list[str]:
         """Class names, ordered by the class index the model predicts."""
-        return [name for name, _ in sorted(self.class_map.items(), key=lambda item: item[1])]
+        # SELDON maps "Unknown" to -1, which the model never predicts.
+        return sorted((name for name, index in self.class_map.items() if index >= 0), key=self.class_map.get)
 
     @property
     def band_index_map(self):

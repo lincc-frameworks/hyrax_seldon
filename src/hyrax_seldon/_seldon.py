@@ -7,10 +7,9 @@ Importing SELDON has side effects that are contained here:
   with a resolver some other library registered first is reported clearly.
 - ``TAE.models.factory`` eagerly imports every SELDON model module (and matplotlib,
   scipy, pandas). That cost is only paid when a model is actually built.
-- ``RecurrentODEEncoderV2``, ``ODESolver`` and ``SpectrumBasisDecoder`` call
-  ``nn.Module.compile()`` in their constructors. :func:`build_model` undoes that unless
-  compilation is requested.
-
+- Some SELDON modules (``SpectrumBasisDecoder``) call ``nn.Module.compile()`` in their
+  constructors, and ``StringMLP`` prints its layers. :func:`build_model` undoes the former
+  unless compilation is requested, and captures the latter.
 - ``FlexibleLightCurveDataLoader``'s constructor starts a ``multiprocessing.Manager`` it
   never uses. :func:`build_data_module` builds it without one.
 - SELDON's data module and ``LightCurvePreprocessor`` print progress to stdout and stderr,
@@ -30,7 +29,7 @@ from unittest import mock
 import numpy as np
 
 #: The SELDON model class this port supports.
-SUPPORTED_MODEL = "SELDONEnergyClassifierDictModel"
+SUPPORTED_MODEL = "ModularSELDONModel"
 
 
 def _import(module_name: str):
@@ -149,7 +148,8 @@ def build_model(model_params: dict, compile: bool = False):
     """
     factory = _import("TAE.models.factory")
     model_params = copy.deepcopy(model_params)
-    model = factory.get_module(model_params["name"], model_params["config"])
+    with contextlib.redirect_stdout(io.StringIO()):
+        model = factory.get_module(model_params["name"], model_params["config"])
 
     if not compile:
         for module in model.modules():
@@ -160,13 +160,15 @@ def build_model(model_params: dict, compile: bool = False):
 
 #: ``dataset.config`` settings overridden when the run's data module prepares new light curves:
 #: they come from Hyrax rather than from files, carry no class, and are encoded without the
-#: training augmentations or resampling noise.
+#: training augmentations, resampling noise, random rescaling or extra views.
 INFERENCE_OVERRIDES = {
     "lightcurve_path": None,
     "fine_tune_data": None,
     "class_filter": None,
     "augmentations": None,
     "resample": False,
+    "random_rescale": False,
+    "num_views": 1,
     "num_workers": 0,
     "pin_memory": False,
 }
@@ -210,7 +212,8 @@ def preprocess(data_module, light_curves) -> dict[str, np.ndarray]:
     ``init_data_stats`` is not called.
 
     Every light curve is kept, including those with fewer than ``min_points`` detections, which
-    SELDON's ``load_data`` would drop.
+    SELDON's ``load_data`` would drop. SELDON repeats the last point of a light curve with fewer
+    than ``min_points`` points to make up the difference.
 
     Parameters
     ----------
@@ -229,8 +232,8 @@ def preprocess(data_module, light_curves) -> dict[str, np.ndarray]:
     Raises
     ------
     ValueError
-        If a light curve has fewer than ``min_points`` points, which SELDON cannot encode, or a
-        band the data module's band index map does not know.
+        If a light curve has no points left once SELDON has selected them, or a band the data
+        module's band index map does not know.
     """
     preprocessor_module = _import("TAE.datasets.lightcurve_preprocessor")
     collate = _import("TAE.datasets.lightcurve_dataset").enhanced_collate_fn
@@ -238,7 +241,6 @@ def preprocess(data_module, light_curves) -> dict[str, np.ndarray]:
 
     min_points = data_module.min_points
     rng_state = np.random.get_state()
-    samples, too_short = [], []
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             data_module.lightcurve_path = light_curves
@@ -250,6 +252,9 @@ def preprocess(data_module, light_curves) -> dict[str, np.ndarray]:
                 data_module.min_points = min_points
             data_module.init_class_weights()
             data_module.init_light_curves()
+            empty = [row for row, points in enumerate(data_module.full_light_curve_array) if not len(points)]
+            if empty:
+                raise ValueError(f"Light curves at batch rows {empty} have no points for SELDON to encode.")
             try:
                 data_module.init_band_index()
             except KeyError as err:
@@ -271,21 +276,9 @@ def preprocess(data_module, light_curves) -> dict[str, np.ndarray]:
                 meta_data=data_module.meta_data,
                 **data_module.kwargs,
             )
-            for index in range(len(preprocessor)):
-                try:
-                    samples.append(preprocessor[index])
-                except AssertionError:
-                    # SELDON asserts that the encoder gets at least min_points points.
-                    too_short.append(index)
+            samples = [preprocessor[index] for index in range(len(preprocessor))]
     finally:
         np.random.set_state(rng_state)
-
-    if too_short:
-        lengths = [len(data_module.full_light_curve_array[index]) for index in too_short]
-        raise ValueError(
-            f"Light curves at batch rows {too_short} have {lengths} points, fewer than the run "
-            f"config's min_points={min_points}; SELDON cannot encode them."
-        )
 
     batch = {key: value.numpy() for key, value in collate(samples).items() if isinstance(value, torch.Tensor)}
     batch["n_detections"] = data_module.full_light_curves["nobs"].to_numpy(dtype=np.int64)

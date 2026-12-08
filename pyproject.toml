@@ -28,9 +28,8 @@ dependencies = [
     "omegaconf",
     "pandas",
     "pyarrow",
-    # SELDON v1.2.0 plus a load_data that accepts a DataFrame. SELDON declares no
-    # torch/lightning dependency.
-    "seldon_core @ git+https://github.com/mtauraso/seldon@dataframe-lightcurve-path",
+    # SELDON declares no torch/lightning dependency.
+    "seldon_core @ git+https://github.com/skai-institute/seldon@v1.3.0",
 ]
 
 [project.urls]

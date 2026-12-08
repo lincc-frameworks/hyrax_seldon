@@ -42,7 +42,12 @@ def seldon_batch(elasticc_parquet, seldon_config):
     run_config = SeldonSettings.from_config(seldon_config).run_config
     dataset_config = copy.deepcopy(run_config["dataset"]["config"])
     dataset_config.update(
-        lightcurve_path=[str(elasticc_parquet)], num_workers=0, augmentations=None, resample=False
+        lightcurve_path=[str(elasticc_parquet)],
+        num_workers=0,
+        augmentations=None,
+        resample=False,
+        random_rescale=False,
+        num_views=1,
     )
     loader = get_dataset(run_config["dataset"]["name"], dataset_config)
     try:
@@ -143,17 +148,14 @@ EXPECTED_KEYS = {
     "error",
     "z_mean",
     "z_sigma",
-    "z_var",
     "z_sample",
     "z",
-    "decoder_inputs",
     "memory",
-    "parameters_global_offset",
-    "parameters_global_amplitude",
+    "parameters_offset",
+    "parameters_amplitude",
     "parameters_redshift",
     "class_idx",
     "class_emb",
-    "elbo",
     "pad_mask_full",
     "short_lightcurve",
 }
@@ -172,6 +174,6 @@ def test_infer_end_to_end(tmp_path, elasticc_parquet, seldon_checkpoint):
     assert set(results.keys()) - {"object_id"} == EXPECTED_KEYS
 
     first = results[0]
-    assert np.asarray(first["reconstructed"]).shape == (512, 1)
-    assert np.asarray(first["z_mean"]).shape == (12,)
+    assert np.asarray(first["reconstructed"]).shape == (384,)
+    assert np.asarray(first["z_mean"]).shape == (6,)
     assert np.isfinite(np.asarray(first["reconstructed"])).all()

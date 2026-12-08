@@ -9,23 +9,13 @@ import yaml
 from hyrax_seldon.models.seldon import SELDON_CONFIG_FILENAME, HyraxSeldon
 from seldon_fixtures import collate_light_curves, prepare_inputs, random_light_curve
 
-DETERMINISTIC_KEYS = [
-    "reconstructed",
-    "error",
-    "z_mean",
-    "z_sigma",
-    "z_var",
-    "z",
-    "decoder_inputs",
-    "memory",
-    "elbo",
-]
-STOCHASTIC_KEYS = ["z_sample", "class_idx", "class_emb"]
-PARAMETER_KEYS = ["global_offset", "global_amplitude", "redshift"]
+DETERMINISTIC_KEYS = ["reconstructed", "error", "z_mean", "z_sigma", "z", "memory", "class_emb"]
+STOCHASTIC_KEYS = ["z_sample"]
+PARAMETER_KEYS = ["offset", "amplitude", "redshift"]
 
 #: How far outputs on the runtime's device may be from SELDON's on the CPU, as a fraction of
-#: the reference's largest magnitude. CPU and GPU kernels round differently, and the encoder's
-#: ODE solve compounds that; the test asks for the same model, not bit-identical arithmetic.
+#: the reference's largest magnitude. CPU and GPU kernels round differently; the test asks
+#: for the same model, not bit-identical arithmetic.
 DEVICE_MARGIN = 0.02
 
 
@@ -63,7 +53,7 @@ def batch(model, hyrax_config):
 
     The inputs are on the model's device, as Hyrax places them.
     """
-    light_curves = _light_curves([150, 600, 70, 40], detected_fractions=[0.9, 0.9, 0.9, 0.3])
+    light_curves = _light_curves([150, 600, 70, 40], detected_fractions=[0.9, 0.9, 0.9, 0.1])
     prepared = prepare_inputs(collate_light_curves(light_curves), hyrax_config)
     return {key: torch.from_numpy(value).to(_device(model)) for key, value in prepared.items()}
 
@@ -94,7 +84,7 @@ def test_checkpoint_has_seldon_lightning_layout(seldon_checkpoint):
     checkpoint = torch.load(seldon_checkpoint, map_location="cpu", weights_only=True)
 
     assert "hyper_parameters" not in checkpoint
-    assert len(checkpoint["state_dict"]) == 295
+    assert len(checkpoint["state_dict"]) == 172
     assert all(key.startswith("model.") for key in checkpoint["state_dict"])
 
 
@@ -155,13 +145,23 @@ def test_load_checkpoint_does_not_warn_on_its_own_run_config(hyrax_config, seldo
 
 
 def _call_seldon(seldon_model, batch):
-    return seldon_model(
-        x=batch["x_input"],
-        t=batch["time_full"],
-        band_idx_part=batch["band_idx"],
-        band_idx_full=batch["band_idx_full"],
+    """SELDON's own forward(), then its class prediction and decoder, as its experiment calls them."""
+    x = batch["x_input"]
+    out = seldon_model(
+        time_nn=x[..., 0],
+        flux_nn=x[..., 1],
+        flux_error_nn=x[..., 2],
+        band_idx=batch["band_idx"][..., 0],
+        detection_flag=x[..., 3].long(),
         mask=batch["pad_mask_part"],
+        class_idx=torch.zeros(len(x), dtype=torch.long, device=x.device),  # replaced below
     )
+    out["class_idx"] = seldon_model.predict_class(out["memory"])
+    out["class_emb"] = seldon_model.compute_class_embedding(out["class_idx"])
+    out["reconstructed"], out["error"], out["parameters"] = seldon_model.decode(
+        out["z"], batch["time_full"], batch["band_idx_full"]
+    )
+    return out
 
 
 def _assert_within_margin(ours, reference, name):
@@ -181,10 +181,11 @@ def test_infer_batch_matches_seldon(model, seldon_model, batch):
         _assert_within_margin(ours[key], reference[key], key)
     for key in PARAMETER_KEYS:
         _assert_within_margin(ours[f"parameters_{key}"], reference["parameters"][key], key)
+    assert torch.equal(ours["class_idx"].cpu(), reference["class_idx"])
 
 
 def test_stochastic_outputs_match_seldon_under_the_same_seed(model, seldon_model, batch):
-    """z_sample, class_idx and class_emb are passed through as SELDON draws them.
+    """z_sample is passed through as SELDON draws it.
 
     Random draws from one seed differ between devices, so the reference runs on the model's
     device here.
@@ -206,27 +207,23 @@ def test_output_keys_and_fixed_shapes(model, batch):
         out = model.infer_batch(batch)
 
     expected = {
-        "reconstructed": (512, 1),
-        "error": (512, 1),
-        "z_mean": (12,),
-        "z_sigma": (12,),
-        "z_var": (12,),
-        "z_sample": (12,),
-        "z": (12,),
-        "decoder_inputs": (12,),
-        "memory": (128,),
-        "parameters_global_offset": (),
-        "parameters_global_amplitude": (),
+        "reconstructed": (384,),
+        "error": (384,),
+        "z_mean": (6,),
+        "z_sigma": (6,),
+        "z_sample": (6,),
+        "z": (6,),
+        "memory": (256,),
+        "parameters_offset": (),
+        "parameters_amplitude": (),
         "parameters_redshift": (),
         "class_idx": (),
         "class_emb": (32,),
-        "elbo": (),
-        "pad_mask_full": (512,),
+        "pad_mask_full": (384,),
         "short_lightcurve": (),
     }
     assert {key: tuple(value.shape[1:]) for key, value in out.items()} == expected
     assert all(value.shape[0] == 4 for value in out.values())
-    assert "encoding_sequence" not in out
 
 
 def test_short_lightcurve_flag(model, batch):
@@ -234,7 +231,7 @@ def test_short_lightcurve_flag(model, batch):
     with torch.no_grad():
         out = model.infer_batch(batch)
 
-    assert out["short_lightcurve"].tolist() == (batch["n_detections"] < 32).tolist()
+    assert out["short_lightcurve"].tolist() == (batch["n_detections"] < 8).tolist()
     assert out["short_lightcurve"].tolist() == [False, False, False, True]
 
 
@@ -244,7 +241,7 @@ def test_pad_mask_full_passed_through(model, batch):
         out = model.infer_batch(batch)
 
     assert torch.equal(out["pad_mask_full"], batch["pad_mask_full"])
-    assert out["pad_mask_full"].sum(dim=1).tolist() == [150, 512, 70, 40]
+    assert out["pad_mask_full"].sum(dim=1).tolist() == [150, 384, 70, 40]
 
 
 def test_save_load_round_trip(model, hyrax_config, batch, tmp_path):
@@ -303,14 +300,11 @@ def test_prepare_inputs_uses_run_context(hyrax_config):
     with run_context("infer", config=hyrax_config):
         prepared = HyraxSeldon.prepare_inputs({"data": raw, "object_id": np.array(["a"])})
 
-    assert prepared["x_input"].shape == (1, 64, 4)
+    assert prepared["x_input"].shape == (1, 256, 4)
 
 
-def test_compile_neutralized_unless_requested(hyrax_config):
-    """SELDON's constructor compile() calls are undone unless compile = true."""
+def test_compile_neutralized(hyrax_config, capsys):
+    """The model runs eagerly by default, and SELDON's construction prints do not leak out."""
     model = HyraxSeldon(config=hyrax_config)
     assert all(module._compiled_call_impl is None for module in model.modules())
-
-    hyrax_config["model"]["HyraxSeldon"]["compile"] = True
-    compiled = HyraxSeldon(config=hyrax_config)
-    assert any(module._compiled_call_impl is not None for module in compiled.modules())
+    assert capsys.readouterr().out == ""
